@@ -48,18 +48,31 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// Bindgen-first closed loop: only TRE + MEM strong checkers.
+    pub fn bindgen_tre_mem_profile() -> Self {
+        let mut cfg = Self::default();
+        for (_k, v) in cfg.checkers.iter_mut() {
+            *v = false;
+        }
+        cfg.checkers.insert("tre".into(), true);
+        cfg.checkers.insert("layout".into(), true);
+        cfg.min_severity = "high".into();
+        cfg.eval = true;
+        cfg
+    }
+
+    pub fn allows_severity(&self, severity: &str) -> bool {
+        severity_rank(severity) >= severity_rank(&self.min_severity)
+    }
+}
+
 fn severity_rank(s: &str) -> i32 {
     match s {
         "high" => 3,
         "mid" => 2,
         "low" => 1,
         _ => 0,
-    }
-}
-
-impl Config {
-    pub fn allows_severity(&self, severity: &str) -> bool {
-        severity_rank(severity) >= severity_rank(&self.min_severity)
     }
 }
 

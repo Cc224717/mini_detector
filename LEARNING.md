@@ -1,48 +1,26 @@
-# 怎么读这个 Rust 骨架
+# 怎么读
 
-配合 [ARCHITECTURE.md](./ARCHITECTURE.md) 一起看。
-
-## 数据流
-
-```text
-IT1/testcases/<tool>/<id>/
-        │
-        ▼
-  discover.rs  ──► Case
-        │
-        ▼
-  labels.rs    ──► 挂上 Cause / Symptom
-        │
-        ▼
-  checkers::*  ──► Finding（trait Checker）
-        │
-        ▼
-  pipeline.rs  ──► CaseResult + eval
-        │
-        ▼
-  main.rs      ──► 终端 + JSON/CSV
-```
-
-## 关键类型对应
-
-| 概念 | 位置 |
-|------|------|
-| 插件接口 | `checkers::Checker` trait |
-| 注册表 | `checkers::build_checkers` |
-| 数据结构 | `models.rs` + `serde` |
-| CLI | `clap` in `main.rs` |
-
-## 第一个小实验
-
-打开 `src/checkers/tre.rs`，给包含 `Not an item` 的 panic 单独一个 `signal`，然后：
+## 先跑
 
 ```powershell
-cargo run -- --tool bindgen --ids 5
+cargo run -- eval-bindgen --ids 5,12
 ```
 
-## 下一步（Rust 更合适的方向）
+看终端里的 TRE/MEM recall/precision。
 
-1. `Command` 调 `rustc` / `cargo check` 真编译生成物  
-2. 直接依赖 `bindgen` crate，或 shell 出 CLI 做 live 生成  
-3. 用 `syn` 解析生成的 `.rs` 做 IDRE  
-4. 写 harness 实测 `size_of` / `offset_of`（MEM）
+## 再读代码
+
+1. `src/tools/bindgen.rs` — 工具适配器  
+2. `src/pipeline.rs` — blind：检测前清标签，检测后再恢复用于打分  
+3. `src/checkers/tre.rs` / `layout.rs` — 两个强 checker  
+4. `src/eval.rs` → `evaluate_blind_tre_mem` — 事后指标  
+
+## 改规则实验
+
+改 `tre.rs` 后：
+
+```powershell
+cargo run -- eval-bindgen
+```
+
+只看 TRE 的 recall/precision 有没有变好。

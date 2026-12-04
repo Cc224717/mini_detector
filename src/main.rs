@@ -3,132 +3,217 @@ mod config;
 mod discover;
 mod eval;
 mod labels;
-mod live;
 mod models;
 mod pipeline;
+mod tools;
 
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use csv::Writer;
 
 use crate::checkers::list_checker_names;
-use crate::config::load_config;
+use crate::config::{load_config, Config};
 use crate::models::Report;
 use crate::pipeline::{run_pipeline, PipelineOpts};
 
 #[derive(Debug, Parser)]
-#[command(name = "mini_detector", about = "IT1 interop-tool bug detection skeleton (Rust)")]
+#[command(
+    name = "mini_detector",
+    about = "IT1 interop-tool bug detector (unified engine + per-tool adapters)"
+)]
 struct Cli {
-    /// Override path to IT1/testcases
-    #[arg(long)]
-    testcase_root: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Commands,
+}
 
-    /// Override path to IT1/labelling_bugs
-    #[arg(long)]
-    label_root: Option<PathBuf>,
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Generic scan (configurable checkers)
+    Scan {
+        #[arg(long)]
+        testcase_root: Option<PathBuf>,
+        #[arg(long)]
+        label_root: Option<PathBuf>,
+        #[arg(long, value_parser = ["bindgen", "cbindgen", "cxx"])]
+        tool: Vec<String>,
+        #[arg(long, default_value = "")]
+        ids: String,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        live: bool,
+        #[arg(long)]
+        blind: bool,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        checkers: String,
+        #[arg(long, default_value = "out/report.json")]
+        out: PathBuf,
+    },
 
-    /// Filter by tool (repeatable)
-    #[arg(long, value_parser = ["bindgen", "cbindgen", "cxx"])]
-    tool: Vec<String>,
+    /// Bindgen-first closed loop: blind TRE+MEM only, score after detection
+    #[command(name = "eval-bindgen")]
+    EvalBindgen {
+        #[arg(long)]
+        testcase_root: Option<PathBuf>,
+        #[arg(long)]
+        label_root: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        ids: String,
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Try live reproduce via bindgen adapter (needs bash + bindgen CLI)
+        #[arg(long)]
+        live: bool,
+        #[arg(long, default_value = "out/bindgen_tre_mem.json")]
+        out: PathBuf,
+    },
 
-    /// Comma-separated case ids, e.g. 5,8,12
-    #[arg(long, default_value = "")]
-    ids: String,
-
-    /// Only scan first N cases
-    #[arg(long)]
-    limit: Option<usize>,
-
-    /// Also try running reproduce.sh
-    #[arg(long)]
-    live: bool,
-
-    /// Optional JSON config path
-    #[arg(long)]
-    config: Option<PathBuf>,
-
-    /// Only run these checkers (comma-separated)
-    #[arg(long, default_value = "")]
-    checkers: String,
-
-    /// JSON report path
-    #[arg(long, default_value = "out/report.json")]
-    out: PathBuf,
-
-    /// List registered checker names and exit
-    #[arg(long)]
-    list_checkers: bool,
+    /// List checker plugin names
+    #[command(name = "list-checkers")]
+    ListCheckers,
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    if cli.list_checkers {
-        for name in list_checker_names() {
-            println!("{name}");
+    match cli.command {
+        Commands::ListCheckers => {
+            for name in list_checker_names() {
+                println!("{name}");
+            }
+            Ok(())
         }
-        return Ok(());
+        Commands::Scan {
+            testcase_root,
+            label_root,
+            tool,
+            ids,
+            limit,
+            live,
+            blind,
+            config,
+            checkers,
+            out,
+        } => {
+            let mut cfg = load_config(config.as_deref());
+            if let Some(p) = testcase_root {
+                cfg.testcase_root = Some(p);
+            }
+            if let Some(p) = label_root {
+                cfg.label_root = Some(p);
+            }
+            if live {
+                cfg.live = true;
+            }
+            let ids = split_csv(&ids);
+            let checker_names = split_csv(&checkers);
+            let tools = if tool.is_empty() {
+                None
+            } else {
+                Some(tool.as_slice())
+            };
+            let report = run_pipeline(PipelineOpts {
+                cfg,
+                tools,
+                ids: nonempty_slice(&ids),
+                limit,
+                checker_names: nonempty_slice(&checker_names),
+                blind,
+                blind_tre_mem_eval: false,
+            })?;
+            emit_report(&report, &out)
+        }
+        Commands::EvalBindgen {
+            testcase_root,
+            label_root,
+            ids,
+            limit,
+            live,
+            out,
+        } => {
+            let mut cfg = Config::bindgen_tre_mem_profile();
+            if let Some(p) = testcase_root {
+                cfg.testcase_root = Some(p);
+            }
+            if let Some(p) = label_root {
+                cfg.label_root = Some(p);
+            }
+            cfg.live = live;
+            let ids = split_csv(&ids);
+            let tools = vec!["bindgen".to_string()];
+            let report = run_pipeline(PipelineOpts {
+                cfg,
+                tools: Some(tools.as_slice()),
+                ids: nonempty_slice(&ids),
+                limit,
+                checker_names: None, // taken from profile flags in cfg.checkers
+                blind: true,
+                blind_tre_mem_eval: true,
+            })?;
+            print_bindgen_eval(&report);
+            emit_report(&report, &out)
+        }
     }
+}
 
-    let mut cfg = load_config(cli.config.as_deref());
-    if let Some(p) = cli.testcase_root {
-        cfg.testcase_root = Some(p);
-    }
-    if let Some(p) = cli.label_root {
-        cfg.label_root = Some(p);
-    }
-    if cli.live {
-        cfg.live = true;
-    }
+fn split_csv(s: &str) -> Vec<String> {
+    s.split(',')
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
 
-    let ids: Vec<String> = cli
-        .ids
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    let checker_names: Vec<String> = cli
-        .checkers
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    let tools = if cli.tool.is_empty() {
+fn nonempty_slice(v: &[String]) -> Option<&[String]> {
+    if v.is_empty() {
         None
     } else {
-        Some(cli.tool.as_slice())
-    };
-    let ids_ref = if ids.is_empty() {
-        None
-    } else {
-        Some(ids.as_slice())
-    };
-    let checkers_ref = if checker_names.is_empty() {
-        None
-    } else {
-        Some(checker_names.as_slice())
-    };
+        Some(v)
+    }
+}
 
-    let report = run_pipeline(PipelineOpts {
-        cfg,
-        tools,
-        ids: ids_ref,
-        limit: cli.limit,
-        checker_names: checkers_ref,
-    })?;
-
-    print_summary(&report);
-    write_json(&report, &cli.out)?;
-    let csv_path = cli.out.with_extension("csv");
-    write_csv(&report, &csv_path)?;
+fn emit_report(report: &Report, out: &PathBuf) -> Result<()> {
+    print_summary(report);
+    write_json(report, out)?;
+    let csv_path = out.with_extension("csv");
+    write_csv(report, &csv_path)?;
     println!("{}", "-".repeat(72));
-    println!("wrote {}", cli.out.display());
+    println!("wrote {}", out.display());
     println!("wrote {}", csv_path.display());
     Ok(())
+}
+
+fn print_bindgen_eval(report: &Report) {
+    println!("=== bindgen blind TRE+MEM eval ===");
+    println!("protocol: detect without Cause labels; compare afterward");
+    println!("checkers: {}", report.checkers_run.join(","));
+    if let Some(eval) = &report.eval {
+        if let Ok(v) = serde_json::from_value::<crate::eval::BlindTreMemEval>(eval.clone()) {
+            println!(
+                "cases={} labelled={}",
+                v.cases_total, v.labelled_cases
+            );
+            println!(
+                "TRE: labelled={} predicted={} correct={} recall={:.3} precision={:.3}",
+                v.tre_labelled, v.tre_predicted, v.tre_correct, v.tre_recall, v.tre_precision
+            );
+            println!(
+                "MEM: labelled={} predicted={} correct={} recall={:.3} precision={:.3}",
+                v.mem_labelled, v.mem_predicted, v.mem_correct, v.mem_recall, v.mem_precision
+            );
+            println!(
+                "STRONG: predicted={} correct={} precision={:.3} pass_with_strong={}",
+                v.strong_predicted, v.strong_correct, v.strong_precision, v.pass_with_strong
+            );
+        } else {
+            println!("eval: {eval}");
+        }
+    }
+    println!("{}", "-".repeat(72));
 }
 
 fn print_summary(report: &Report) {
@@ -146,7 +231,12 @@ fn print_summary(report: &Report) {
         }
     }
     if let Some(eval) = &report.eval {
-        println!("eval: {eval}");
+        // Avoid dumping huge JSON twice for eval-bindgen (already pretty-printed).
+        if report.mode.starts_with("blind") {
+            // detailed metrics already printed
+        } else {
+            println!("eval: {eval}");
+        }
     }
     println!("{}", "-".repeat(72));
     for r in &report.results {
@@ -222,7 +312,6 @@ fn write_csv(report: &Report, path: &PathBuf) -> Result<()> {
         ])?;
     }
     wtr.flush()?;
-    // Keep file handle happy on Windows
     let _ = File::options().append(true).open(path)?.flush();
     Ok(())
 }

@@ -25,27 +25,22 @@
 
 ```text
 ┌─────────────────────────────────────────────────────────┐
-│  CLI (src/main.rs, clap)                                 │
-│  参数：工具/用例过滤、checker 开关、offline|live、报告路径   │
+│  CLI: scan | eval-bindgen | list-checkers                │
 └───────────────────────────┬─────────────────────────────┘
                             │
 ┌───────────────────────────▼─────────────────────────────┐
-│  Pipeline                                                │
-│  discover → attach labels → [optional live] → checkers   │
-│           → aggregate findings → evaluate vs labels      │
+│  Pipeline（blind：检测前隐藏 Cause，检测后再打分）         │
+│  discover → [tool adapter live?] → checkers → eval       │
 └───────┬─────────────────────┬───────────────────────────┘
         │                     │
 ┌───────▼────────┐   ┌────────▼────────┐
-│  Corpus        │   │  Checker Registry│
-│  IT1 folders   │   │  name → plugin   │
-│  + label CSV   │   │  enable/disable  │
-└────────────────┘   └────────┬────────┘
-                              │
-              ┌───────────────┼───────────────┐
-              ▼               ▼               ▼
-         Phase-1         Phase-2          Phase-3
-         TRE/MEM/        Live 真跑         语义/差分加深
-         compile/diff    rustc/cargo       ABI 实测、AST
+│  tools/        │   │  checkers/      │
+│  bindgen ✓     │   │  tre + layout   │
+│  cbindgen stub │   │  (强信号优先)    │
+│  cxx stub      │   │                 │
+└────────────────┘   └─────────────────┘
+
+当前主路径：`eval-bindgen` = bindgen + TRE/MEM 盲测闭环。
 ```
 
 ---

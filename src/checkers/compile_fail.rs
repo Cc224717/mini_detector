@@ -11,7 +11,7 @@ impl Checker for CompileFailChecker {
     }
 
     fn check(&self, case: &Case) -> Vec<Finding> {
-        let text = case.read_text(&["error_message.txt"]);
+        let text = case.read_error_log();
         if text.trim().is_empty() {
             return Vec::new();
         }

@@ -3,14 +3,14 @@
   "label_root": null,
   "checkers": {
     "tre": true,
-    "compile": true,
+    "compile": false,
     "layout": true,
-    "diff": true,
+    "diff": false,
     "idre": false,
     "ufc_signature": false,
     "incomplete": false
   },
-  "min_severity": "low",
+  "min_severity": "high",
   "live": false,
   "live_timeout_sec": 60,
   "eval": true

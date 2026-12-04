@@ -1,55 +1,48 @@
-# mini_detector — 互操作工具 Bug 检测骨架（Rust）
+# mini_detector（Rust）
 
-面向 IT1（bindgen / cbindgen / cxx）的**可演进检测框架**。  
-大方向见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+统一检测引擎 + 按工具的薄适配器。  
+**当前闭环：只认真做 bindgen 的 TRE（崩溃）+ MEM（布局），盲测后再对标签。**
 
-**默认 offline**：不装 bindgen 也能跑，只分析用例目录里已有产物 + 对照标签。
-
-## 快速开始
+## 怎么跑（推荐）
 
 ```powershell
 cd mini_detector
-cargo run -- --tool bindgen --ids 5,8,12,9 --out out/demo_report.json
-cargo run -- --list-checkers
+
+# bindgen 盲测闭环：检测时不看 Cause，跑完再算召回/精确率
+cargo run -- eval-bindgen
+
+# 只看几个用例
+cargo run -- eval-bindgen --ids 5,12,8
+
+# 有 bash + bindgen CLI 时再试 live
+cargo run -- eval-bindgen --live
 ```
 
-发布二进制后：
+通用扫描：
 
 ```powershell
-cargo build --release
-.\target\release\mini_detector.exe --tool bindgen --ids 5,12
+cargo run -- scan --tool bindgen --blind --checkers tre,layout
+cargo run -- list-checkers
 ```
 
-## 目录
+## 架构
 
 ```text
-src/
-  main.rs           # clap CLI
-  models.rs         # Case / Finding / Report
-  discover.rs       # 扫描 IT1/testcases
-  labels.rs         # labelling CSV
-  config.rs         # config.json
-  pipeline.rs       # 编排
-  eval.rs           # 相对标签的粗召回
-  live.rs           # --live 跑 reproduce.sh
-  checkers/
-    mod.rs          # trait Checker + 注册表
-    tre.rs / layout.rs / compile_fail.rs / output_diff.rs
-    idre.rs / ufc_signature.rs / incomplete.rs   # stubs
+CLI (scan | eval-bindgen)
+   → pipeline（blind：先检测后贴标签）
+   → tools/{bindgen,cbindgen,cxx} 适配器
+   → checkers/{tre,layout,...}
+   → BlindTreMemEval 指标
 ```
 
-## Checker
+- **一个整体框架**，不是三个独立工具  
+- cbindgen / cxx 适配器目前是 stub  
+- IT1 可复现子集 = 测试集，不需要抓全网  
 
-| 名称 | 默认 | 说明 |
-|------|------|------|
-| `tre` | on | panic / segfault → TRE |
-| `compile` | on | 编译失败日志 |
-| `layout` | on | size/align/offset → MEM |
-| `diff` | on | generated vs reported |
-| `idre` / `ufc_signature` / `incomplete` | off | Phase-5 stubs |
+## 评测协议
 
-可用 `config.json` 或 `--checkers tre,layout` 控制。
+1. 检测阶段不读 Cause 标签（blind）  
+2. 只用 `tre` + `layout` 强信号  
+3. 事后对比 CSV 标签，报告 TRE/MEM 召回与精确率  
 
-## 学习顺序
-
-见 [LEARNING.md](./LEARNING.md)。
+详见 `ARCHITECTURE.md` / `ROADMAP.md` / `LEARNING.md`。

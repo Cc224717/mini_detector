@@ -31,6 +31,25 @@ impl Case {
         String::new()
     }
 
+    /// Prefer live reproduce log, then dataset offline log.
+    pub fn read_error_log(&self) -> String {
+        // Live path may be registered after adapter run.
+        if let Some(path) = self.files.get("error_message.live.txt") {
+            if let Ok(text) = fs::read_to_string(path) {
+                if !text.trim().is_empty() {
+                    return text;
+                }
+            }
+        }
+        let live_fallback = Path::new(&self.path).join("error_message.live.txt");
+        if let Ok(text) = fs::read_to_string(&live_fallback) {
+            if !text.trim().is_empty() {
+                return text;
+            }
+        }
+        self.read_text(&["error_message.txt"])
+    }
+
     #[allow(dead_code)]
     pub fn has_any(&self, names: &[&str]) -> bool {
         names.iter().any(|n| self.files.contains_key(*n))

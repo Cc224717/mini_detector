@@ -11,7 +11,7 @@ impl Checker for LayoutChecker {
     }
 
     fn check(&self, case: &Case) -> Vec<Finding> {
-        let err = case.read_text(&["error_message.txt"]);
+        let err = case.read_error_log();
         let mut findings = Vec::new();
 
         if !err.trim().is_empty() {
@@ -73,23 +73,7 @@ impl Checker for LayoutChecker {
             }
         }
 
-        if findings.is_empty() {
-            let gen = case.read_text(&["generated_bindings.rs"]);
-            let layout_assert = Regex::new(
-                r#"\["(Size of|Alignment of|Offset of field:)[^"]+"\]\[::std::mem::(size_of|align_of|offset_of!)"#,
-            )
-            .unwrap();
-            if layout_assert.is_match(&gen) && case.cause_high.contains("MEM") {
-                findings.push(Finding::new(
-                    self.name(),
-                    "mem.layout_asserts_present",
-                    "low",
-                    "Case labelled MEM and bindings contain layout asserts (no failing log — live re-run needed)",
-                    "found size_of/align_of/offset_of layout assert pattern",
-                    "MEM",
-                ));
-            }
-        }
+        // Intentionally no label-based soft signals: detection must not read Cause answers.
 
         findings
     }
