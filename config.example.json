@@ -1,0 +1,17 @@
+{
+  "testcase_root": null,
+  "label_root": null,
+  "checkers": {
+    "tre": true,
+    "compile": true,
+    "layout": true,
+    "diff": true,
+    "idre": false,
+    "ufc_signature": false,
+    "incomplete": false
+  },
+  "min_severity": "low",
+  "live": false,
+  "live_timeout_sec": 60,
+  "eval": true
+}

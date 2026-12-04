@@ -1,0 +1,106 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConfigFile {
+    pub testcase_root: Option<PathBuf>,
+    pub label_root: Option<PathBuf>,
+    pub checkers: Option<HashMap<String, bool>>,
+    pub min_severity: Option<String>,
+    pub live: Option<bool>,
+    pub live_timeout_sec: Option<u64>,
+    pub eval: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub testcase_root: Option<PathBuf>,
+    pub label_root: Option<PathBuf>,
+    pub checkers: HashMap<String, bool>,
+    pub min_severity: String,
+    pub live: bool,
+    pub live_timeout_sec: u64,
+    pub eval: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let mut checkers = HashMap::new();
+        checkers.insert("tre".into(), true);
+        checkers.insert("compile".into(), true);
+        checkers.insert("layout".into(), true);
+        checkers.insert("diff".into(), true);
+        checkers.insert("idre".into(), false);
+        checkers.insert("ufc_signature".into(), false);
+        checkers.insert("incomplete".into(), false);
+        Self {
+            testcase_root: None,
+            label_root: None,
+            checkers,
+            min_severity: "low".into(),
+            live: false,
+            live_timeout_sec: 60,
+            eval: true,
+        }
+    }
+}
+
+fn severity_rank(s: &str) -> i32 {
+    match s {
+        "high" => 3,
+        "mid" => 2,
+        "low" => 1,
+        _ => 0,
+    }
+}
+
+impl Config {
+    pub fn allows_severity(&self, severity: &str) -> bool {
+        severity_rank(severity) >= severity_rank(&self.min_severity)
+    }
+}
+
+pub fn load_config(path: Option<&Path>) -> Config {
+    let mut cfg = Config::default();
+    let candidate = path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config.json"));
+    if !candidate.is_file() {
+        return cfg;
+    }
+    let Ok(text) = fs::read_to_string(&candidate) else {
+        return cfg;
+    };
+    let Ok(file) = serde_json::from_str::<ConfigFile>(&text) else {
+        return cfg;
+    };
+    if let Some(v) = file.testcase_root {
+        cfg.testcase_root = Some(v);
+    }
+    if let Some(v) = file.label_root {
+        cfg.label_root = Some(v);
+    }
+    if let Some(map) = file.checkers {
+        for (k, v) in map {
+            cfg.checkers.insert(k, v);
+        }
+    }
+    if let Some(v) = file.min_severity {
+        if matches!(v.as_str(), "high" | "mid" | "low") {
+            cfg.min_severity = v;
+        }
+    }
+    if let Some(v) = file.live {
+        cfg.live = v;
+    }
+    if let Some(v) = file.live_timeout_sec {
+        cfg.live_timeout_sec = v;
+    }
+    if let Some(v) = file.eval {
+        cfg.eval = v;
+    }
+    cfg
+}
