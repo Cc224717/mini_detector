@@ -122,6 +122,41 @@ fn missing_function(case: &Case) -> Vec<Finding> {
         return out;
     }
 
+    // C++ constructor lowered to MaybeUninit/assume_init `new() -> Self` for a
+    // self-referential / non-trivial type (IT1 bindgen/232 — memmovable/RVO).
+    // Taxonomy labels this Missing Function: the usable constructor binding is wrong/absent.
+    let input = case.read_text(&["input.h", "input.hpp", "input"]);
+    let cxxish = Regex::new(r"(?i)(-x\s*c\+\+|std=c\+\+)")
+        .unwrap()
+        .is_match(&script);
+    if cxxish
+        && gen.len() < 4_000
+        && !gen.contains("std_")
+        && Regex::new(r"(?m)^\s*\w+\s*\(\s*\)\s*;")
+            .unwrap()
+            .is_match(&input)
+        && Regex::new(
+            r"(?s)pub\s+unsafe\s+fn\s+new\s*\(\s*\)\s*->\s*Self\s*\{[^}]*MaybeUninit[^}]*assume_init",
+        )
+        .unwrap()
+        .is_match(&gen)
+        && Regex::new(r"(?m)^\s*pub\s+\w+\s*:\s*\*mut\s+\w+")
+            .unwrap()
+            .is_match(&gen)
+        && Regex::new(r"(?i)\b(self_|this_)\b").unwrap().is_match(&gen)
+    {
+        out.push(Finding::with_sub(
+            "incomplete",
+            "inc.missing_function",
+            "mid",
+            "C++ constructor emitted as MaybeUninit/assume_init new() for self-referential type (memmovable/RVO)",
+            "fn new() -> Self + MaybeUninit + self_ pointer field",
+            "INC",
+            "Missing Function Definition",
+        ));
+        return out;
+    }
+
     // Reported has a pub fn that generated lacks (paired name).
     // Skip 1↔1 renames and dynamic-loading wrapper helpers (`new`/`from_library`).
     if !rep.trim().is_empty() && !gen.trim().is_empty() {

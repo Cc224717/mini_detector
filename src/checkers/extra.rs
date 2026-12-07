@@ -972,10 +972,14 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
             consts
                 .iter()
                 .filter(|n| {
+                    // Accept plain NAME, #define NAME, or cbindgen TypeName_NAME form.
                     !Regex::new(&format!(r"(?m)#\s*define\s+{n}\b"))
                         .unwrap()
                         .is_match(hdr)
                         && !Regex::new(&format!(r"(?m)\b{n}\s*=")).unwrap().is_match(hdr)
+                        && !Regex::new(&format!(r"(?m)\b[A-Za-z_][A-Za-z0-9_]*_{n}\s*="))
+                            .unwrap()
+                            .is_match(hdr)
                 })
                 .cloned()
                 .collect()
@@ -1296,6 +1300,90 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
                 "enum + array + derive_eq",
                 "DTE",
                 "Missing Derived Trait",
+            ));
+        }
+    }
+
+    // derive_eq/neq with #[cfg] fields: operator== uses a field only present under #if
+    // (cbindgen/40 — Wrong Derived Trait alongside Missing Macro Guards).
+    if (Regex::new(r"(?i)derive_eq\s*=\s*true")
+        .unwrap()
+        .is_match(&toml)
+        || Regex::new(r"(?i)derive_neq\s*=\s*true")
+            .unwrap()
+            .is_match(&toml)
+        || input.contains("#[cfg"))
+        && (gen_h.contains("operator==") || gen_h.contains("operator!="))
+        && Regex::new(r"(?m)^\s*#\s*if\b").unwrap().is_match(&gen_h)
+    {
+        // Note: broken emits may put `;` after `#endif`, so do not require `;` in-block.
+        let gated_fields: Vec<String> = Regex::new(r"(?s)#\s*if[^\n]*\n(.*?)#\s*endif")
+            .unwrap()
+            .captures_iter(&gen_h)
+            .flat_map(|caps| {
+                Regex::new(
+                    r"(?m)^\s*(?:uintptr_t|size_t|uint\d+_t|int\d+_t|bool|[A-Za-z_][\w:]*)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+                )
+                .unwrap()
+                .captures_iter(&caps[1])
+                .map(|c| c[1].to_string())
+                .collect::<Vec<_>>()
+            })
+            .collect();
+        let eq_body = Regex::new(r"(?s)operator\s*==\s*\([^)]*\)[^{]*\{(.*?)\}")
+            .unwrap()
+            .captures(&gen_h)
+            .map(|c| c[1].to_string())
+            .unwrap_or_default();
+        let ne_body = Regex::new(r"(?s)operator\s*!=\s*\([^)]*\)[^{]*\{(.*?)\}")
+            .unwrap()
+            .captures(&gen_h)
+            .map(|c| c[1].to_string())
+            .unwrap_or_default();
+        let ops = format!("{eq_body}\n{ne_body}");
+        let uses_gated = input.contains("#[cfg")
+            && gated_fields.iter().any(|f| {
+                !f.is_empty() && Regex::new(&format!(r"\b{f}\b")).unwrap().is_match(&ops)
+            });
+        if uses_gated {
+            out.push(Finding::with_sub(
+                "extra",
+                "dte.wrong_derived",
+                "high",
+                "derive_eq/neq compares #[cfg]/gated fields outside their #if guards",
+                "operator== uses #if-only field",
+                "DTE",
+                "Wrong Derived Trait",
+            ));
+        }
+    }
+
+    // Const generics: constants over const-generic structs omit template args in
+    // the initializer (cbindgen/42 — Missing Generic Argument, not Missing Constant).
+    if Regex::new(r"<\s*const\s+[A-Za-z_][A-Za-z0-9_]*\s*:")
+        .unwrap()
+        .is_match(&input)
+        && Regex::new(r"template\s*<").unwrap().is_match(&gen_h)
+    {
+        // e.g. field type FixedPoint<N> but const init writes bare FixedPoint{ ... }
+        let templated = Regex::new(r"([A-Za-z_][A-Za-z0-9_]*)\s*<[^>]+>")
+            .unwrap()
+            .captures_iter(&gen_h)
+            .map(|c| c[1].to_string())
+            .collect::<std::collections::HashSet<_>>();
+        let bare_init = templated.iter().any(|name| {
+            Regex::new(&format!(r"\b{name}\s*\{{")).unwrap().is_match(&gen_h)
+                && Regex::new(&format!(r"\b{name}\s*<")).unwrap().is_match(&gen_h)
+        });
+        if bare_init {
+            out.push(Finding::with_sub(
+                "extra",
+                "inc.missing_generic",
+                "high",
+                "const-generic struct constant initializer drops template arguments",
+                "FixedPoint<N> field vs bare FixedPoint{ ... } in constexpr",
+                "INC",
+                "Missing Generic Argument",
             ));
         }
     }

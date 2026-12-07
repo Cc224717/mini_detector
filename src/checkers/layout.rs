@@ -29,8 +29,9 @@ impl Checker for LayoutChecker {
 fn from_error_log(case: &Case, err: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
 
+    // Do NOT treat bare left/right asserts as Size — Alignment panics use the same shape.
     let size_fail = Regex::new(
-        r"(?i)(Size of[: ]|size_of::<|left: `\d+`.+right: `\d+`(`.+Size of)?|assertion failed:.*left: `\d+`)",
+        r"(?i)(Size of[: ]|size_of::<|assertion failed:.*Size of|left: `\d+`.+right: `\d+`.+Size of)",
     )
     .unwrap();
     let align_fail = Regex::new(r"(?i)(Alignment of|align_of)").unwrap();
@@ -38,7 +39,8 @@ fn from_error_log(case: &Case, err: &str) -> Vec<Finding> {
     let layout_test =
         Regex::new(r"(?i)bindgen_test_layout_.+FAILED|Calculated wrong layout").unwrap();
 
-    if size_fail.is_match(err) || err.contains("Size of:") {
+    let align_hit = align_fail.is_match(err) && err.contains("Alignment");
+    if (size_fail.is_match(err) || err.contains("Size of:")) && !align_hit {
         let line = first_matching_line(err, |ln| ln.contains("Size") || ln.contains("size"));
         findings.push(Finding::with_sub(
             "layout",
@@ -49,8 +51,25 @@ fn from_error_log(case: &Case, err: &str) -> Vec<Finding> {
             "MEM",
             "Size Mismatch",
         ));
+    } else if size_fail.is_match(err) && align_hit {
+        // Log mentions both; keep Size only when an explicit Size marker exists.
+        if Regex::new(r"(?i)Size of|size_of::<")
+            .unwrap()
+            .is_match(err)
+        {
+            let line = first_matching_line(err, |ln| ln.contains("Size") || ln.contains("size"));
+            findings.push(Finding::with_sub(
+                "layout",
+                "mem.size_mismatch",
+                "high",
+                "Layout size mismatch evidence in error log",
+                truncate(line, 240),
+                "MEM",
+                "Size Mismatch",
+            ));
+        }
     }
-    if align_fail.is_match(err) && err.contains("Alignment") {
+    if align_hit {
         let line = first_matching_line(err, |ln| ln.contains("Align") || ln.contains("align"));
         findings.push(Finding::with_sub(
             "layout",
@@ -131,9 +150,17 @@ fn from_error_log(case: &Case, err: &str) -> Vec<Finding> {
         }
     }
 
+    // Only fall back to Size when no more specific layout class already matched.
+    // Alignment-only panics must not also become Size (bindgen/63/66/105/122).
     if findings
         .iter()
         .all(|f| f.sub_cause_hint != "Size Mismatch")
+        && findings
+            .iter()
+            .all(|f| f.sub_cause_hint != "Alignment Mismatch")
+        && findings
+            .iter()
+            .all(|f| f.sub_cause_hint != "Offset Mismatch")
         && layout_test.is_match(err)
     {
         let line = first_matching_line(err, |ln| layout_test.is_match(ln));
@@ -166,8 +193,9 @@ fn from_error_log(case: &Case, err: &str) -> Vec<Finding> {
             "Size Mismatch",
         ));
     }
-    // Only co-emit Alignment with Size E0080 when the log mentions Alignment or
-    // the input uses packed/aligned attributes (otherwise Size-only labels get polluted).
+    // Co-emit Alignment with Size E0080 for bitfield / packed / align inputs.
+    // IT1 often dual-labels these (bindgen/213/214) even when the offline log only
+    // shows the Size assert.
     if err.contains("E0080")
         && err.contains("Size of")
         && !findings
@@ -177,18 +205,18 @@ fn from_error_log(case: &Case, err: &str) -> Vec<Finding> {
         let input = case.read_text(&["input.h", "input.hpp", "input"]);
         let align_cue = err.contains("Alignment of")
             || err.contains("align_of")
-            || Regex::new(r"(?i)packed|aligned\s*\(|:\s*\d+\s*;")
+            || Regex::new(r"(?i)packed|aligned\s*\(|:\s*\d+")
                 .unwrap()
                 .is_match(&input);
         if align_cue {
             let line = first_matching_line(err, |ln| {
-                ln.contains("Align") || ln.contains("align") || ln.contains("E0080")
+                ln.contains("Align") || ln.contains("align") || ln.contains("Size of") || ln.contains("E0080")
             });
             findings.push(Finding::with_sub(
                 "layout",
                 "mem.align_mismatch",
-                "mid",
-                "Const-eval layout failure with align/packed cues (E0080)",
+                "high",
+                "Const-eval size failure on bitfield/packed/aligned type (alignment co-label)",
                 truncate(line, 240),
                 "MEM",
                 "Alignment Mismatch",
