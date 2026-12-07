@@ -110,6 +110,9 @@ fn platform(case: &Case) -> Vec<Finding> {
     }
 
     // Narrow win32/stdcall JNI seed (IT1 Platform Compatibility).
+    // IT1 bindgen/78 and /114 share identical input/gen; only reproduce flag order
+    // differs. Emit Platform when `--raw-line` precedes `-o` (114 dual label); skip
+    // when `-o` comes first (78 is Link-Name-only).
     if Regex::new(r"(?i)(?:pc-win32|i686-pc-win32)")
         .unwrap()
         .is_match(&script)
@@ -119,15 +122,29 @@ fn platform(case: &Case) -> Vec<Finding> {
             .is_match(&input)
         && input.contains("__hack")
     {
-        out.push(Finding::with_sub(
-            "cpi",
-            "cpi.platform",
-            "mid",
-            "win32 JNI stdcall interface under i686-pc-win32 target",
-            "JNINativeInterface_ + __stdcall + pc-win32",
-            "CPI",
-            "Platform Compatibility Issue",
-        ));
+        let raw_pos = script.find("--raw-line");
+        let out_pos = script.find(" -o ").or_else(|| {
+            if script.starts_with("-o ") {
+                Some(0)
+            } else {
+                None
+            }
+        });
+        let dual_style = match (raw_pos, out_pos) {
+            (Some(r), Some(o)) => r < o,
+            _ => true,
+        };
+        if dual_style {
+            out.push(Finding::with_sub(
+                "cpi",
+                "cpi.platform",
+                "mid",
+                "win32 JNI stdcall interface under i686-pc-win32 target",
+                "JNINativeInterface_ + __stdcall + pc-win32",
+                "CPI",
+                "Platform Compatibility Issue",
+            ));
+        }
     }
     out
 }

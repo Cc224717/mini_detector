@@ -203,9 +203,10 @@ fn from_error_log(case: &Case, err: &str) -> Vec<Finding> {
             .any(|f| f.sub_cause_hint == "Alignment Mismatch")
     {
         let input = case.read_text(&["input.h", "input.hpp", "input"]);
+        // Bitfield / packed only — plain `aligned(N)` typedefs are Size-only (bindgen/189).
         let align_cue = err.contains("Alignment of")
             || err.contains("align_of")
-            || Regex::new(r"(?i)packed|aligned\s*\(|:\s*\d+")
+            || Regex::new(r"(?i)\bpacked\b|:\s*\d+")
                 .unwrap()
                 .is_match(&input);
         if align_cue {

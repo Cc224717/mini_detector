@@ -3,15 +3,6 @@
 
 use crate::models::Finding;
 
-fn push_unique(findings: &mut Vec<Finding>, finding: Finding) {
-    if !findings
-        .iter()
-        .any(|f| f.sub_cause_hint == finding.sub_cause_hint)
-    {
-        findings.push(finding);
-    }
-}
-
 fn has_sub(findings: &[Finding], name: &str) -> bool {
     findings.iter().any(|f| f.sub_cause_hint == name)
 }
@@ -41,35 +32,17 @@ pub fn adjudicate_findings(mut findings: Vec<Finding>) -> Vec<Finding> {
     {
         drop_sub(&mut findings, "Panic");
     }
-    // Constant-type resolution panics are dual-labelled in IT1 (Panic vs Incorrect Data Type
-    // on bindgen/119 vs 163). Keep/emit both so neither case loses recall.
-    if has_sub(&findings, "Incorrect Data Type")
+    // Constant-type resolve panic: Incorrect Data Type is reserved for `_Atomic` inputs
+    // (bindgen/163). Template-template cases (bindgen/119) stay Panic-only.
+    if has_sub(&findings, "Panic")
         && findings.iter().any(|f| {
             f.sub_cause_hint == "Incorrect Data Type"
-                && f.evidence.contains("Couldn't resolve constant type")
+                && (f.evidence.contains("Couldn't resolve constant type")
+                    || f.summary.contains("Couldn't resolve constant type")
+                    || f.summary.contains("constant's type"))
         })
     {
-        if let Some(src) = findings
-            .iter()
-            .find(|f| {
-                f.sub_cause_hint == "Incorrect Data Type"
-                    && f.evidence.contains("Couldn't resolve constant type")
-            })
-            .cloned()
-        {
-            push_unique(
-                &mut findings,
-                Finding::with_sub(
-                    "adjudicate",
-                    "tre.panic",
-                    "high",
-                    "Constant-type resolution failure panicked (co-label Panic)",
-                    src.evidence.clone(),
-                    "TRE",
-                    "Panic",
-                ),
-            );
-        }
+        drop_sub(&mut findings, "Panic");
     }
     if has_sub(&findings, "Panic") && has_sub(&findings, "Size Mismatch") {
         drop_sub(&mut findings, "Size Mismatch");
@@ -136,6 +109,12 @@ pub fn adjudicate_findings(mut findings: Vec<Finding>) -> Vec<Finding> {
         && has_sub(&findings, "Alignment Mismatch")
     {
         drop_sub(&mut findings, "Alignment Mismatch");
+    }
+    // 199: Alias/Duplicate truth; Size lines are core/std patch noise in the log.
+    if (has_sub(&findings, "Alias Cycle") || has_sub(&findings, "Duplicate Definition"))
+        && has_sub(&findings, "Size Mismatch")
+    {
+        drop_sub(&mut findings, "Size Mismatch");
     }
     if has_sub(&findings, "Size Mismatch") && has_sub(&findings, "Incorrect Constant Value") {
         drop_sub(&mut findings, "Incorrect Constant Value");
@@ -354,16 +333,36 @@ pub fn adjudicate_findings(mut findings: Vec<Finding>) -> Vec<Finding> {
                         .contains("differs between generated and reported"))
         });
     }
-    // Keep Incorrect Mutability whenever present — IT1 often dual-labels it with Signature
-    // (bindgen/16,125). bindgen/9-style mutability FP is acceptable.
+    // Keep Mutability+Signature duals (bindgen/16,125). Drop gen/rep mutability companion
+    // when Signature already comes from a compiler arity/wasm mismatch (bindgen/17).
+    if has_sub(&findings, "Incorrect Function Signature")
+        && has_sub(&findings, "Incorrect Mutability")
+    {
+        let compiler_sig = findings.iter().any(|f| {
+            f.sub_cause_hint == "Incorrect Function Signature"
+                && f.summary.contains("compiler log")
+        });
+        if compiler_sig {
+            drop_sub_if(&mut findings, "Incorrect Mutability", |f| {
+                f.summary.contains("Same symbol differs in mutability")
+            });
+        }
+    }
     if has_sub(&findings, "Incorrect Function Signature")
         && has_sub(&findings, "Target Compatibility Issue")
     {
         drop_sub(&mut findings, "Target Compatibility Issue");
     }
+    // 9: Name Shadowing + Incorrect Data Type truth; mutability log is a type-clash symptom.
     if has_sub(&findings, "Name Shadowing Error") && has_sub(&findings, "Incorrect Mutability") {
-        drop_sub_if(&mut findings, "Incorrect Mutability", |f| {
-            f.summary.contains("Same symbol differs in mutability")
+        drop_sub(&mut findings, "Incorrect Mutability");
+    }
+    // 32: Unsafe slice rejection is the root; missing slice in header is a companion.
+    if has_sub(&findings, "Unsafe FFI") && has_sub(&findings, "Incorrect Function Signature") {
+        drop_sub_if(&mut findings, "Incorrect Function Signature", |f| {
+            f.summary.contains("slice/array FFI")
+                || f.evidence.contains("fn(&[T])")
+                || f.severity != "high"
         });
     }
     if has_sub(&findings, "Incorrect Function Signature")

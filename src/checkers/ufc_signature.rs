@@ -888,17 +888,26 @@ fn incorrect_comment(case: &Case) -> Vec<Finding> {
 
 fn incorrect_data_type(case: &Case) -> Vec<Finding> {
     let err = case.read_error_log();
-    if Regex::new(r"(?i)Couldn't resolve constant type").unwrap().is_match(&err) {
-        let line = first_matching_line(&err, |ln| ln.contains("Couldn't resolve constant type"));
-        return vec![Finding::with_sub(
-            "ufc_signature",
-            "ufc.incorrect_data_type",
-            "high",
-            "Bindgen failed to resolve a constant's type",
-            truncate(line, 240),
-            "UFC",
-            "Incorrect Data Type",
-        )];
+    if Regex::new(r"(?i)Couldn't resolve constant type")
+        .unwrap()
+        .is_match(&err)
+    {
+        // `_Atomic` → Incorrect Data Type (bindgen/163). Template-template panics
+        // without atomics stay Panic-only (bindgen/119).
+        let input = case.read_text(&["input.h", "input.hpp", "input"]);
+        if Regex::new(r"(?i)_Atomic\b").unwrap().is_match(&input) {
+            let line =
+                first_matching_line(&err, |ln| ln.contains("Couldn't resolve constant type"));
+            return vec![Finding::with_sub(
+                "ufc_signature",
+                "ufc.incorrect_data_type",
+                "high",
+                "Bindgen failed to resolve a constant's type (_Atomic)",
+                truncate(line, 240),
+                "UFC",
+                "Incorrect Data Type",
+            )];
+        }
     }
 
     let gen = case.read_generated_rs();

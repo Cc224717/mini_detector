@@ -1432,7 +1432,8 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
         ));
     }
 
-    // Empty/near-empty header but Rust has struct/const — Missing Type (+ Constant)
+    // Empty/near-empty header: Missing Type only when a struct/type was expected
+    // (cbindgen/47). Enum+associated-const skips (cbindgen/39) stay Constant-only.
     let substantive = gen_h
         .lines()
         .filter(|l| {
@@ -1445,23 +1446,25 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
                 && !t.starts_with("using namespace")
         })
         .count();
-    if substantive <= 1
-        && (input.contains("struct ") || input.contains("enum ") || input.contains("const "))
-        && gen_h.len() < 120
-    {
-        out.push(Finding::with_sub(
-            "extra",
-            "inc.missing_type",
-            "high",
-            "cbindgen emitted empty/near-empty header despite Rust types",
-            "empty generated_binding.h",
-            "INC",
-            "Missing Type Definition",
-        ));
-        if Regex::new(r"(?m)^\s*(?:pub\s+)?const\s+\w+")
+    if substantive <= 1 && gen_h.len() < 120 {
+        let has_struct = Regex::new(r"(?m)^\s*(?:#\[repr[^\]]*\]\s*)*(?:pub\s+)?struct\s+")
             .unwrap()
-            .is_match(&input)
-        {
+            .is_match(&input);
+        let has_const = Regex::new(r"(?m)^\s*(?:pub\s+)?const\s+\w+")
+            .unwrap()
+            .is_match(&input);
+        if has_struct {
+            out.push(Finding::with_sub(
+                "extra",
+                "inc.missing_type",
+                "high",
+                "cbindgen emitted empty/near-empty header despite Rust types",
+                "empty generated_binding.h",
+                "INC",
+                "Missing Type Definition",
+            ));
+        }
+        if has_const {
             out.push(Finding::with_sub(
                 "extra",
                 "inc.missing_constant",
