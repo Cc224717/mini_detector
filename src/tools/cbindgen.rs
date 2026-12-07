@@ -1,5 +1,6 @@
-//! Cbindgen adapter stub — shared engine only for now.
+//! Cbindgen adapter: run IT1 `reproduce.sh` when bash/WSL + cbindgen CLI exist.
 
+use super::live_util;
 use super::{LiveOutcome, ToolAdapter};
 use crate::models::Case;
 
@@ -10,11 +11,7 @@ impl ToolAdapter for CbindgenAdapter {
         "cbindgen"
     }
 
-    fn live_reproduce(&self, _case: &Case, _timeout_sec: u64) -> LiveOutcome {
-        LiveOutcome {
-            ran: false,
-            note: "cbindgen adapter stub (use bindgen eval path first)".into(),
-            live_log_path: None,
-        }
+    fn live_reproduce(&self, case: &Case, timeout_sec: u64) -> LiveOutcome {
+        live_util::live_from_reproduce_sh(case, timeout_sec, "cbindgen")
     }
 }

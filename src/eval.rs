@@ -225,3 +225,90 @@ pub fn evaluate_blind_tre_mem(results: &[CaseResult]) -> BlindTreMemEval {
         pass_with_strong,
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubCauseCoverage {
+    pub sub_cause: String,
+    pub labelled_cases: usize,
+    pub predicted_cases: usize,
+    pub correct_cases: usize,
+    pub recall: f64,
+    pub precision: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlindSubCauseEval {
+    pub protocol: String,
+    pub implemented_sub_causes: Vec<String>,
+    pub cases_total: usize,
+    pub by_sub_cause: Vec<SubCauseCoverage>,
+    pub micro_correct: usize,
+    pub micro_predicted: usize,
+    pub micro_labelled: usize,
+    pub micro_precision: f64,
+    pub micro_recall: f64,
+}
+
+pub fn evaluate_blind_sub_causes(results: &[CaseResult]) -> BlindSubCauseEval {
+    use crate::taxonomy::{split_sub_causes, IMPLEMENTED_SUB_CAUSES};
+
+    let ratio = |num: usize, den: usize| -> f64 {
+        if den == 0 {
+            0.0
+        } else {
+            num as f64 / den as f64
+        }
+    };
+
+    let mut by = Vec::new();
+    let mut micro_correct = 0usize;
+    let mut micro_predicted = 0usize;
+    let mut micro_labelled = 0usize;
+
+    for &name in IMPLEMENTED_SUB_CAUSES {
+        let mut labelled = 0usize;
+        let mut predicted = 0usize;
+        let mut correct = 0usize;
+        for r in results {
+            let truth = split_sub_causes(&r.label_cause_sub);
+            let has_label = truth.iter().any(|t| t == name);
+            let has_pred = r.predicted_sub_causes.iter().any(|t| t == name);
+            if has_label {
+                labelled += 1;
+                micro_labelled += 1;
+            }
+            if has_pred {
+                predicted += 1;
+                micro_predicted += 1;
+            }
+            if has_label && has_pred {
+                correct += 1;
+                micro_correct += 1;
+            }
+        }
+        by.push(SubCauseCoverage {
+            sub_cause: name.to_string(),
+            labelled_cases: labelled,
+            predicted_cases: predicted,
+            correct_cases: correct,
+            recall: ratio(correct, labelled),
+            precision: ratio(correct, predicted),
+        });
+    }
+
+    BlindSubCauseEval {
+        protocol: "blind: predict sub_cause_hint without reading Cause labels; compare afterward"
+            .into(),
+        implemented_sub_causes: IMPLEMENTED_SUB_CAUSES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        cases_total: results.len(),
+        by_sub_cause: by,
+        micro_correct,
+        micro_predicted,
+        micro_labelled,
+        micro_precision: ratio(micro_correct, micro_predicted),
+        micro_recall: ratio(micro_correct, micro_labelled),
+    }
+}

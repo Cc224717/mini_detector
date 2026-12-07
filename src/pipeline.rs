@@ -2,12 +2,14 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 
+use crate::adjudicate::adjudicate_findings;
 use crate::checkers::{build_checkers, Checker};
 use crate::config::Config;
 use crate::discover::discover_cases;
-use crate::eval::{evaluate, evaluate_blind_tre_mem};
+use crate::eval::{evaluate, evaluate_blind_sub_causes, evaluate_blind_tre_mem};
 use crate::labels::{attach_labels, load_labels};
 use crate::models::{Case, CaseResult, Report};
+use crate::taxonomy::split_sub_causes;
 use crate::tools::adapter_for;
 
 fn taxonomy_overlap(hints: &[String], label_high: &str) -> Vec<String> {
@@ -36,16 +38,35 @@ fn taxonomy_overlap(hints: &[String], label_high: &str) -> Vec<String> {
     hit
 }
 
+fn predicted_subs(findings: &[crate::models::Finding]) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in findings {
+        let s = f.sub_cause_hint.trim();
+        if !s.is_empty() && !out.iter().any(|x| x == s) {
+            out.push(s.to_string());
+        }
+    }
+    out
+}
+
+fn matched_subs(predicted: &[String], label_sub: &str) -> Vec<String> {
+    let truth = split_sub_causes(label_sub);
+    predicted
+        .iter()
+        .filter(|p| truth.iter().any(|t| t == *p))
+        .cloned()
+        .collect()
+}
+
 pub struct PipelineOpts<'a> {
     pub cfg: Config,
     pub tools: Option<&'a [String]>,
     pub ids: Option<&'a [String]>,
     pub limit: Option<usize>,
     pub checker_names: Option<&'a [String]>,
-    /// If true: checkers never see Cause labels; labels attached only for scoring.
     pub blind: bool,
-    /// If true: attach BlindTreMemEval instead of/in addition to generic eval.
     pub blind_tre_mem_eval: bool,
+    pub blind_sub_cause_eval: bool,
 }
 
 fn strip_labels_for_blind(case: &mut Case) {
@@ -66,11 +87,9 @@ pub fn run_pipeline(opts: PipelineOpts<'_>) -> Result<Report> {
         opts.limit,
     );
 
-    // Always load labels for post-hoc scoring, but optionally hide them during check.
     let labels = load_labels(cfg.label_root.as_deref())?;
     attach_labels(&mut cases, &labels);
 
-    // Snapshot ground truth, then strip if blind.
     let truth: Vec<(String, String, String, String)> = cases
         .iter()
         .map(|c| {
@@ -119,15 +138,17 @@ pub fn run_pipeline(opts: PipelineOpts<'_>) -> Result<Report> {
                 }
             }
         }
+        findings = adjudicate_findings(findings);
 
         for f in &findings {
             *signal_counter.entry(f.signal.clone()).or_insert(0) += 1;
         }
 
-        // Restore labels for scoring / report (never used by checkers in blind mode).
         let (cause_high, cause_sub, symptom, _title) = &truth[idx];
         let hints: Vec<String> = findings.iter().map(|f| f.taxonomy_hint.clone()).collect();
         let matched = taxonomy_overlap(&hints, cause_high);
+        let predicted_sub_causes = predicted_subs(&findings);
+        let matched_sub_causes = matched_subs(&predicted_sub_causes, cause_sub);
         let detected = !findings.is_empty();
 
         results.push(CaseResult {
@@ -140,12 +161,16 @@ pub fn run_pipeline(opts: PipelineOpts<'_>) -> Result<Report> {
             label_cause_sub: cause_sub.clone(),
             label_symptom: symptom.clone(),
             matched_taxonomy: matched,
+            matched_sub_causes,
+            predicted_sub_causes,
             findings,
             notes,
         });
     }
 
-    let eval = if opts.blind_tre_mem_eval {
+    let eval = if opts.blind_sub_cause_eval {
+        Some(serde_json::to_value(evaluate_blind_sub_causes(&results))?)
+    } else if opts.blind_tre_mem_eval {
         Some(serde_json::to_value(evaluate_blind_tre_mem(&results))?)
     } else if cfg.eval {
         Some(serde_json::to_value(evaluate(&results))?)
@@ -153,11 +178,13 @@ pub fn run_pipeline(opts: PipelineOpts<'_>) -> Result<Report> {
         None
     };
 
-    let mode = match (opts.blind, cfg.live) {
-        (true, true) => "blind+live",
-        (true, false) => "blind+offline",
-        (false, true) => "live+offline",
-        (false, false) => "offline",
+    let mode = match (opts.blind, cfg.live, opts.blind_sub_cause_eval) {
+        (true, true, true) => "blind-sub+live",
+        (true, false, true) => "blind-sub+offline",
+        (true, true, false) => "blind+live",
+        (true, false, false) => "blind+offline",
+        (false, true, _) => "live+offline",
+        (false, false, _) => "offline",
     };
 
     let cases_with_findings = results.iter().filter(|r| r.detected).count();

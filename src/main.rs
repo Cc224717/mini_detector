@@ -1,10 +1,13 @@
+mod adjudicate;
 mod checkers;
 mod config;
+mod diffutil;
 mod discover;
 mod eval;
 mod labels;
 mod models;
 mod pipeline;
+mod taxonomy;
 mod tools;
 
 use std::fs::{self, File};
@@ -56,7 +59,7 @@ enum Commands {
         out: PathBuf,
     },
 
-    /// Bindgen-first closed loop: blind TRE+MEM only, score after detection
+    /// Bindgen high-level TRE+MEM blind eval
     #[command(name = "eval-bindgen")]
     EvalBindgen {
         #[arg(long)]
@@ -67,10 +70,45 @@ enum Commands {
         ids: String,
         #[arg(long)]
         limit: Option<usize>,
-        /// Try live reproduce via bindgen adapter (needs bash + bindgen CLI)
         #[arg(long)]
         live: bool,
         #[arg(long, default_value = "out/bindgen_tre_mem.json")]
+        out: PathBuf,
+    },
+
+    /// Bindgen fine-grained sub-cause batch 1 (blind)
+    #[command(name = "eval-bindgen-sub")]
+    EvalBindgenSub {
+        #[arg(long)]
+        testcase_root: Option<PathBuf>,
+        #[arg(long)]
+        label_root: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        ids: String,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        live: bool,
+        #[arg(long, default_value = "out/bindgen_sub_batch1.json")]
+        out: PathBuf,
+    },
+
+    /// All local IT1 tools (bindgen+cbindgen+cxx) fine-grained blind sub-cause eval
+    #[command(name = "eval-it1-sub")]
+    EvalIt1Sub {
+        #[arg(long)]
+        testcase_root: Option<PathBuf>,
+        #[arg(long)]
+        label_root: Option<PathBuf>,
+        #[arg(long, default_value = "")]
+        ids: String,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        live: bool,
+        #[arg(long, value_parser = ["bindgen", "cbindgen", "cxx"])]
+        tool: Vec<String>,
+        #[arg(long, default_value = "out/it1_sub_all.json")]
         out: PathBuf,
     },
 
@@ -125,6 +163,7 @@ fn main() -> Result<()> {
                 checker_names: nonempty_slice(&checker_names),
                 blind,
                 blind_tre_mem_eval: false,
+                blind_sub_cause_eval: false,
             })?;
             emit_report(&report, &out)
         }
@@ -151,11 +190,84 @@ fn main() -> Result<()> {
                 tools: Some(tools.as_slice()),
                 ids: nonempty_slice(&ids),
                 limit,
-                checker_names: None, // taken from profile flags in cfg.checkers
+                checker_names: None,
                 blind: true,
                 blind_tre_mem_eval: true,
+                blind_sub_cause_eval: false,
             })?;
             print_bindgen_eval(&report);
+            emit_report(&report, &out)
+        }
+        Commands::EvalBindgenSub {
+            testcase_root,
+            label_root,
+            ids,
+            limit,
+            live,
+            out,
+        } => {
+            let mut cfg = Config::bindgen_sub_cause_batch1_profile();
+            if let Some(p) = testcase_root {
+                cfg.testcase_root = Some(p);
+            }
+            if let Some(p) = label_root {
+                cfg.label_root = Some(p);
+            }
+            cfg.live = live;
+            let ids = split_csv(&ids);
+            let tools = vec!["bindgen".to_string()];
+            let report = run_pipeline(PipelineOpts {
+                cfg,
+                tools: Some(tools.as_slice()),
+                ids: nonempty_slice(&ids),
+                limit,
+                checker_names: None,
+                blind: true,
+                blind_tre_mem_eval: false,
+                blind_sub_cause_eval: true,
+            })?;
+            print_sub_eval(&report);
+            emit_report(&report, &out)
+        }
+        Commands::EvalIt1Sub {
+            testcase_root,
+            label_root,
+            ids,
+            limit,
+            live,
+            tool,
+            out,
+        } => {
+            let mut cfg = Config::bindgen_sub_cause_batch1_profile();
+            if let Some(p) = testcase_root {
+                cfg.testcase_root = Some(p);
+            }
+            if let Some(p) = label_root {
+                cfg.label_root = Some(p);
+            }
+            cfg.live = live;
+            let ids = split_csv(&ids);
+            let tools = if tool.is_empty() {
+                vec![
+                    "bindgen".to_string(),
+                    "cbindgen".to_string(),
+                    "cxx".to_string(),
+                ]
+            } else {
+                tool
+            };
+            let report = run_pipeline(PipelineOpts {
+                cfg,
+                tools: Some(tools.as_slice()),
+                ids: nonempty_slice(&ids),
+                limit,
+                checker_names: None,
+                blind: true,
+                blind_tre_mem_eval: false,
+                blind_sub_cause_eval: true,
+            })?;
+            print_sub_eval(&report);
+            print_it1_coverage(&report);
             emit_report(&report, &out)
         }
     }
@@ -193,10 +305,7 @@ fn print_bindgen_eval(report: &Report) {
     println!("checkers: {}", report.checkers_run.join(","));
     if let Some(eval) = &report.eval {
         if let Ok(v) = serde_json::from_value::<crate::eval::BlindTreMemEval>(eval.clone()) {
-            println!(
-                "cases={} labelled={}",
-                v.cases_total, v.labelled_cases
-            );
+            println!("cases={} labelled={}", v.cases_total, v.labelled_cases);
             println!(
                 "TRE: labelled={} predicted={} correct={} recall={:.3} precision={:.3}",
                 v.tre_labelled, v.tre_predicted, v.tre_correct, v.tre_recall, v.tre_precision
@@ -209,10 +318,86 @@ fn print_bindgen_eval(report: &Report) {
                 "STRONG: predicted={} correct={} precision={:.3} pass_with_strong={}",
                 v.strong_predicted, v.strong_correct, v.strong_precision, v.pass_with_strong
             );
-        } else {
-            println!("eval: {eval}");
         }
     }
+    println!("{}", "-".repeat(72));
+}
+
+fn print_sub_eval(report: &Report) {
+    let tools: Vec<String> = {
+        let mut t: Vec<String> = report
+            .results
+            .iter()
+            .map(|r| r.tool.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if t.is_empty() {
+            t.push("bindgen".into());
+        }
+        t
+    };
+    println!(
+        "=== IT1 blind SUB-CAUSE eval ({}) ===",
+        tools.join("+")
+    );
+    println!("checkers: {}", report.checkers_run.join(","));
+    if let Some(eval) = &report.eval {
+        if let Ok(v) = serde_json::from_value::<crate::eval::BlindSubCauseEval>(eval.clone()) {
+            println!(
+                "micro: labelled={} predicted={} correct={} recall={:.3} precision={:.3}",
+                v.micro_labelled,
+                v.micro_predicted,
+                v.micro_correct,
+                v.micro_recall,
+                v.micro_precision
+            );
+            for row in &v.by_sub_cause {
+                if row.labelled_cases == 0 && row.predicted_cases == 0 {
+                    continue;
+                }
+                println!(
+                    "  {:28} n={:<3} pred={:<3} ok={:<3} recall={:.3} prec={:.3}",
+                    row.sub_cause,
+                    row.labelled_cases,
+                    row.predicted_cases,
+                    row.correct_cases,
+                    row.recall,
+                    row.precision
+                );
+            }
+        }
+    }
+    println!("{}", "-".repeat(72));
+}
+
+fn print_it1_coverage(report: &Report) {
+    use std::collections::BTreeMap;
+    let mut by_tool: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    // (total, with_findings, with_sub_label)
+    for r in &report.results {
+        let e = by_tool.entry(r.tool.clone()).or_insert((0, 0, 0));
+        e.0 += 1;
+        if r.detected {
+            e.1 += 1;
+        }
+        let lab = r.label_cause_sub.trim();
+        if !lab.is_empty() && !lab.eq_ignore_ascii_case("nan") {
+            e.2 += 1;
+        }
+    }
+    println!("=== coverage by tool ===");
+    let mut tot = (0usize, 0usize, 0usize);
+    for (tool, (n, hit, lab)) in &by_tool {
+        println!("  {tool}: dirs={n} detected={hit} with_sub_label={lab}");
+        tot.0 += n;
+        tot.1 += *hit;
+        tot.2 += *lab;
+    }
+    println!(
+        "  ALL: dirs={} detected={} with_sub_label={}",
+        tot.0, tot.1, tot.2
+    );
     println!("{}", "-".repeat(72));
 }
 
@@ -230,42 +415,38 @@ fn print_summary(report: &Report) {
             println!("  {sig}: {n}");
         }
     }
-    if let Some(eval) = &report.eval {
-        // Avoid dumping huge JSON twice for eval-bindgen (already pretty-printed).
-        if report.mode.starts_with("blind") {
-            // detailed metrics already printed
-        } else {
-            println!("eval: {eval}");
-        }
-    }
     println!("{}", "-".repeat(72));
     for r in &report.results {
         let mark = if r.detected { "HIT " } else { "miss" };
-        let label = if r.label_cause_high.is_empty() {
-            "?"
-        } else {
+        let label = if r.label_cause_sub.is_empty() {
             r.label_cause_high.as_str()
+        } else {
+            r.label_cause_sub.as_str()
         };
-        let matched = if r.matched_taxonomy.is_empty() {
+        let pred = if r.predicted_sub_causes.is_empty() {
             "-".to_string()
         } else {
-            r.matched_taxonomy.join(",")
+            r.predicted_sub_causes.join(",")
+        };
+        let matched = if r.matched_sub_causes.is_empty() {
+            "-".to_string()
+        } else {
+            r.matched_sub_causes.join(",")
         };
         println!(
-            "[{mark}] {}/{:<8} label={:<12} match={matched}",
-            r.tool, r.case_id, label
+            "[{mark}] {}/{:<8} sub_label={:<28} pred={:<28} match={matched}",
+            r.tool, r.case_id, label, pred
         );
         for f in &r.findings {
-            println!("         - {} ({}): {}", f.signal, f.severity, f.summary);
-            if !f.evidence.is_empty() {
-                let ev = f.evidence.replace('\n', " | ");
-                let short: String = ev.chars().take(160).collect();
-                println!("           evidence: {short}");
-            }
-        }
-        for note in &r.notes {
-            let short: String = note.chars().take(200).collect();
-            println!("         note: {short}");
+            let sub = if f.sub_cause_hint.is_empty() {
+                ""
+            } else {
+                f.sub_cause_hint.as_str()
+            };
+            println!(
+                "         - {} ({}) [{}]: {}",
+                f.signal, f.severity, sub, f.summary
+            );
         }
     }
 }
@@ -289,8 +470,10 @@ fn write_csv(report: &Report, path: &PathBuf) -> Result<()> {
         "case_id",
         "detected",
         "signals",
+        "predicted_sub_causes",
+        "label_cause_sub",
+        "matched_sub_causes",
         "label_cause_high",
-        "matched_taxonomy",
         "is_pass",
     ])?;
     for r in &report.results {
@@ -300,14 +483,17 @@ fn write_csv(report: &Report, path: &PathBuf) -> Result<()> {
             .map(|f| f.signal.as_str())
             .collect::<Vec<_>>()
             .join(";");
-        let matched = r.matched_taxonomy.join(";");
+        let pred = r.predicted_sub_causes.join(";");
+        let matched = r.matched_sub_causes.join(";");
         wtr.write_record([
             r.tool.as_str(),
             r.case_id.as_str(),
             if r.detected { "1" } else { "0" },
             signals.as_str(),
-            r.label_cause_high.as_str(),
+            pred.as_str(),
+            r.label_cause_sub.as_str(),
             matched.as_str(),
+            r.label_cause_high.as_str(),
             if r.is_pass { "1" } else { "0" },
         ])?;
     }

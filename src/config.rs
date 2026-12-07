@@ -34,8 +34,12 @@ impl Default for Config {
         checkers.insert("layout".into(), true);
         checkers.insert("diff".into(), true);
         checkers.insert("idre".into(), false);
-        checkers.insert("ufc_signature".into(), false);
         checkers.insert("incomplete".into(), false);
+        checkers.insert("dte".into(), false);
+        checkers.insert("ufc_signature".into(), false);
+        checkers.insert("tbe".into(), false);
+        checkers.insert("cpi".into(), false);
+        checkers.insert("misc".into(), false);
         Self {
             testcase_root: None,
             label_root: None,
@@ -59,6 +63,22 @@ impl Config {
         cfg.checkers.insert("layout".into(), true);
         cfg.min_severity = "high".into();
         cfg.eval = true;
+        cfg
+    }
+
+    /// Fine-grained causes batch 1+2+3+4.
+    pub fn bindgen_sub_cause_batch1_profile() -> Self {
+        let mut cfg = Self::bindgen_tre_mem_profile();
+        cfg.checkers.insert("idre".into(), true);
+        cfg.checkers.insert("incomplete".into(), true);
+        cfg.checkers.insert("dte".into(), true);
+        cfg.checkers.insert("ufc_signature".into(), true);
+        cfg.checkers.insert("tbe".into(), true);
+        cfg.checkers.insert("cpi".into(), true);
+        cfg.checkers.insert("misc".into(), true);
+        cfg.checkers.insert("extra".into(), true);
+        // allow mid for static scans / heuristics
+        cfg.min_severity = "mid".into();
         cfg
     }
 

@@ -1,28 +1,34 @@
 # mini_detector（Rust）
 
 统一检测引擎 + 按工具的薄适配器。  
-**当前闭环：只认真做 bindgen 的 TRE（崩溃）+ MEM（布局），盲测后再对标签。**
+**当前闭环：IT1 细类（47 个 sub-cause）离线盲测；bindgen 为主，cbindgen/cxx 可一并扫本地目录。**
 
 ## 怎么跑（推荐）
 
 ```powershell
 cd mini_detector
 
-# bindgen 盲测闭环：检测时不看 Cause，跑完再算召回/精确率
-cargo run -- eval-bindgen
+# 大类：TRE + MEM（bindgen）
+cargo run --release -- eval-bindgen
 
-# 只看几个用例
-cargo run -- eval-bindgen --ids 5,12,8
+# 小类：仅 bindgen（本地 198 目录）
+cargo run --release -- eval-bindgen-sub --out out/bindgen_sub_batch14.json
+
+# 尽可能全测：本地全部 testcase（bindgen+cbindgen+cxx，约 257 目录）
+cargo run --release -- eval-it1-sub --out out/it1_sub_all.json
+
+# 抽查
+cargo run --release -- eval-bindgen-sub --ids 5,12,13,4
 
 # 有 bash + bindgen CLI 时再试 live
-cargo run -- eval-bindgen --live
+cargo run --release -- eval-bindgen --live
 ```
 
 通用扫描：
 
 ```powershell
-cargo run -- scan --tool bindgen --blind --checkers tre,layout
-cargo run -- list-checkers
+cargo run --release -- scan --tool cbindgen --checkers extra,tre,misc
+cargo run --release -- list-checkers
 ```
 
 ## 架构

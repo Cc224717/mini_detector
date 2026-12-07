@@ -23,6 +23,17 @@ const INTERESTING: &[&str] = &[
     "reported_bindings.h",
     "reported_binding.h",
     "cbindgen.toml",
+    // cxx bridge / shim style fixtures
+    "main.rs",
+    "lib.rs",
+    "test.rs",
+    "test.rs.cc",
+    "test.rs.h",
+    "test.h",
+    "test.hpp",
+    "test.cc",
+    "build.rs",
+    "Cargo.toml",
 ];
 
 pub fn workspace_root() -> PathBuf {
