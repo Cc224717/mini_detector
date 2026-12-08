@@ -20,6 +20,9 @@ impl Checker for TreChecker {
             r"(?i)(thread '.+' panicked|panicked at|assertion failed|RUST_BACKTRACE)",
         )
         .unwrap();
+        // Word-ish: "stack overflow" / "stack-overflow" / "stack-overflows".
+        let stack_overflow_re =
+            Regex::new(r"(?i)\bstack[- ]overflows?\b").unwrap();
         let segv_re =
             Regex::new(r"(?i)(SIGSEGV|segmentation fault|signal:\s*11|invalid memory reference)")
                 .unwrap();
@@ -36,6 +39,22 @@ impl Checker for TreChecker {
                 "tre.panic",
                 "high",
                 "Found panic / assertion failure evidence",
+                truncate(line, 240),
+                "TRE",
+                "Panic",
+            ));
+        }
+        if !text.trim().is_empty()
+            && stack_overflow_re.is_match(&text)
+            && !layout_test_panic
+            && !findings.iter().any(|f| f.sub_cause_hint == "Panic")
+        {
+            let line = first_matching_line(&text, |ln| stack_overflow_re.is_match(ln));
+            findings.push(Finding::with_sub(
+                self.name(),
+                "tre.panic",
+                "high",
+                "Found stack overflow evidence",
                 truncate(line, 240),
                 "TRE",
                 "Panic",

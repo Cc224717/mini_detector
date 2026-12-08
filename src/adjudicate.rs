@@ -15,6 +15,41 @@ fn drop_sub_if(findings: &mut Vec<Finding>, name: &str, pred: impl Fn(&Finding) 
     findings.retain(|f| f.sub_cause_hint != name || !pred(f));
 }
 
+/// Runtime crash Panic (panicked at / backtrace / stack overflow), not offline mid seeds.
+fn is_hard_panic(findings: &[Finding]) -> bool {
+    findings.iter().any(|f| {
+        if f.sub_cause_hint != "Panic" {
+            return false;
+        }
+        let blob = format!("{} {}", f.evidence, f.summary).to_ascii_lowercase();
+        f.severity == "high"
+            || blob.contains("panicked at")
+            || blob.contains("thread '")
+            || blob.contains("rust_backtrace")
+            || blob.contains("assertion failed")
+            || blob.contains("stack overflow")
+    })
+}
+
+fn weak_version_companion(f: &Finding) -> bool {
+    // Keep real toolchain cues (clang mismatch, constexpr, --rust-target).
+    // Only drop bare "Unable to generate bindings" companions that ride on Panic.
+    let blob = format!("{} {}", f.evidence, f.summary).to_ascii_lowercase();
+    if blob.contains("using clang")
+        || blob.contains("clang version")
+        || blob.contains("libclang")
+        || blob.contains("requires rustc")
+        || blob.contains("rustc version")
+        || blob.contains("--rust-target")
+        || blob.contains("constexpr")
+    {
+        return false;
+    }
+    f.severity != "high"
+        || blob.contains("unable to generate")
+        || blob.contains("binding generation")
+}
+
 /// Drop companion / symptom labels when a more specific cause already explains the case.
 pub fn adjudicate_findings(mut findings: Vec<Finding>) -> Vec<Finding> {
     if findings.len() <= 1 {
@@ -22,15 +57,36 @@ pub fn adjudicate_findings(mut findings: Vec<Finding>) -> Vec<Finding> {
     }
 
     // --- Crash / hang symptoms ---
+    // Hard Panic wins over soft Version/Platform (ext67: panic expect-lines were dropped).
+    // Soft/mid Panic seeds still yield to CPI / IDRE companions as before.
     // Do NOT suppress Panic for Incorrect Data Type (bindgen/119 is Panic-labelled).
-    if has_sub(&findings, "Panic")
-        && (has_sub(&findings, "Version Compatibility Issue")
-            || has_sub(&findings, "Invalid Identifier")
+    if has_sub(&findings, "Panic") {
+        let hard = is_hard_panic(&findings);
+        let idre_ish = has_sub(&findings, "Invalid Identifier")
             || has_sub(&findings, "Overflow Error")
-            || has_sub(&findings, "Crate/Module Parsing Failure")
-            || has_sub(&findings, "Platform Compatibility Issue"))
-    {
-        drop_sub(&mut findings, "Panic");
+            || has_sub(&findings, "Crate/Module Parsing Failure");
+        let cpi_ish = has_sub(&findings, "Version Compatibility Issue")
+            || has_sub(&findings, "Platform Compatibility Issue");
+        if hard && !idre_ish {
+            drop_sub_if(
+                &mut findings,
+                "Version Compatibility Issue",
+                weak_version_companion,
+            );
+            drop_sub_if(&mut findings, "Platform Compatibility Issue", |f| {
+                f.severity != "high"
+            });
+            // Strong Version evidence is the IT1 root (e.g. clang mismatch / constexpr);
+            // Panic is then the abort symptom — drop Panic to avoid dual FP.
+            let strong_version = findings.iter().any(|f| {
+                f.sub_cause_hint == "Version Compatibility Issue" && !weak_version_companion(f)
+            });
+            if strong_version {
+                drop_sub(&mut findings, "Panic");
+            }
+        } else if cpi_ish || idre_ish {
+            drop_sub(&mut findings, "Panic");
+        }
     }
     // Constant-type resolve panic: Incorrect Data Type is reserved for `_Atomic` inputs
     // (bindgen/163). Template-template cases (bindgen/119) stay Panic-only.

@@ -257,6 +257,54 @@ def micro(pairs: list[tuple[set[str], set[str]]]) -> dict:
     }
 
 
+def quality_tier(files: list[str], case_dir: Path, gold_sub: str) -> tuple[str, bool]:
+    """high = input + generated + error; medium = input + error; else low.
+
+    gold_suspicious: gold says Panic but issue text says it does not panic.
+    """
+    fs = set(files)
+    has_in = bool(fs & {"input.h", "input.rs", "input.hpp", "input"})
+    has_gen = bool(fs & {"generated_bindings.rs", "generated_binding.h"})
+    has_err = "error_message.txt" in fs
+    if has_err and has_in and has_gen:
+        tier = "high"
+    elif has_err and has_in:
+        tier = "medium"
+    else:
+        tier = "low"
+
+    err = ""
+    p = case_dir / "error_message.txt"
+    if p.exists():
+        err = p.read_text(encoding="utf-8", errors="ignore")
+    gold_suspicious = bool(
+        gold_sub
+        and "panic" in gold_sub.lower()
+        and re.search(r"(?i)does not panic|doesn't panic|do not panic", err)
+    )
+    return tier, gold_suspicious
+
+
+def score_subset(relevant_rows: list[dict]) -> dict:
+    hp = []
+    sp = []
+    for x in relevant_rows:
+        gold_h = set(x["pred_high"]) - set(x["high_extra"]) | set(x["high_miss"])
+        gold_s = set(x["pred_sub"]) - set(x["sub_extra"]) | set(x["sub_miss"])
+        hp.append((gold_h, set(x["pred_high"])))
+        sp.append((gold_s, set(x["pred_sub"])))
+    return {
+        "n": len(relevant_rows),
+        "detected": sum(1 for x in relevant_rows if x["detected"]),
+        "high": micro(hp),
+        "sub": micro(sp),
+        "high_miss_top": Counter(h for x in relevant_rows for h in x["high_miss"]).most_common(10),
+        "high_extra_top": Counter(h for x in relevant_rows for h in x["high_extra"]).most_common(10),
+        "sub_miss_top": Counter(h for x in relevant_rows for h in x["sub_miss"]).most_common(10),
+        "sub_extra_top": Counter(h for x in relevant_rows for h in x["sub_extra"]).most_common(10),
+    }
+
+
 def main() -> None:
     meta = write_cases()
     report = run_detector()
@@ -282,6 +330,12 @@ def main() -> None:
         # normalize predicted subs
         pred_sub = {SUB_ALIASES.get(s.lower(), s) for s in pred_sub}
 
+        tier, gold_suspicious = quality_tier(
+            m.get("files") or [],
+            CASE_ROOT / m["tool"] / m["id"],
+            m.get("gold_sub") or "",
+        )
+
         if m["defect_relevant"]:
             high_pairs.append((gold_high, pred_high))
             sub_pairs.append((gold_sub, pred_sub))
@@ -289,6 +343,9 @@ def main() -> None:
         rows.append(
             {
                 **m,
+                "quality_tier": tier,
+                "gold_suspicious": gold_suspicious,
+                "primary_eval": tier in {"high", "medium"} and not gold_suspicious,
                 "pred_high": sorted(pred_high),
                 "pred_sub": sorted(pred_sub),
                 "high_extra": sorted(pred_high - gold_high) if m["defect_relevant"] else sorted(pred_high),
@@ -303,12 +360,18 @@ def main() -> None:
     sub_m = micro(sub_pairs)
     detected = sum(1 for x in rows if x["detected"])
     relevant = [x for x in rows if x["defect_relevant"]]
+    primary = [x for x in relevant if x["primary_eval"]]
+    weak = [x for x in relevant if not x["primary_eval"]]
 
     # confusion-ish tallies
     high_miss_c = Counter(h for x in relevant for h in x["high_miss"])
     high_extra_c = Counter(h for x in relevant for h in x["high_extra"])
     sub_miss_c = Counter(h for x in relevant for h in x["sub_miss"])
     sub_extra_c = Counter(h for x in relevant for h in x["sub_extra"])
+
+    tier_counts = Counter(x["quality_tier"] for x in relevant)
+    primary_score = score_subset(primary)
+    weak_score = score_subset(weak)
 
     out = {
         "protocol": "synthetic offline: issue title+body as error_message.txt; code fences → input/generated when present",
@@ -317,6 +380,10 @@ def main() -> None:
         "non_defect": len(rows) - len(relevant),
         "detected_all": detected,
         "detected_relevant": sum(1 for x in relevant if x["detected"]),
+        "quality_tiers_relevant": dict(tier_counts),
+        "primary_definition": "defect_relevant AND quality in {high,medium} AND NOT gold_suspicious",
+        "primary": primary_score,
+        "weak_only": weak_score,
         "high_level": high_m,
         "sub_cause": sub_m,
         "high_miss_top": high_miss_c.most_common(15),
@@ -328,24 +395,10 @@ def main() -> None:
     }
     for tool in sorted({x["tool"] for x in relevant}):
         subset = [x for x in relevant if x["tool"] == tool]
-        hp = [(norm_high(x["gold_high"] or ""), set(x["pred_high"])) for x in subset]
-        # gold already stored raw; use fields
-        hp = []
-        sp = []
-        for x in subset:
-            gh = set()
-            # re-norm from gold fields in meta via row
-            # rows already have miss/extra; rebuild from gold/pred
-            # simpler: use pred and reconstruct gold from miss/extra
-            gold_h = set(x["pred_high"]) - set(x["high_extra"]) | set(x["high_miss"])
-            gold_s = set(x["pred_sub"]) - set(x["sub_extra"]) | set(x["sub_miss"])
-            hp.append((gold_h, set(x["pred_high"])))
-            sp.append((gold_s, set(x["pred_sub"])))
+        primary_tool = [x for x in subset if x["primary_eval"]]
         out["by_tool"][tool] = {
-            "n": len(subset),
-            "detected": sum(1 for x in subset if x["detected"]),
-            "high": micro(hp),
-            "sub": micro(sp),
+            **score_subset(subset),
+            "primary": score_subset(primary_tool),
         }
 
     OUT_REPORT.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -353,22 +406,35 @@ def main() -> None:
     print("=== extended_high 67 (synthetic offline) ===")
     print(f"cases={out['cases_total']} relevant={out['defect_relevant']} non_defect={out['non_defect']}")
     print(f"detected relevant={out['detected_relevant']}/{out['defect_relevant']}")
+    print(f"quality tiers (relevant): {dict(tier_counts)}")
     print(
-        "HIGH: labelled={labelled} predicted={predicted} correct={correct} R={recall:.3f} P={precision:.3f}".format(
+        "ALL  HIGH: labelled={labelled} predicted={predicted} correct={correct} R={recall:.3f} P={precision:.3f}".format(
             **high_m
         )
     )
     print(
-        "SUB : labelled={labelled} predicted={predicted} correct={correct} R={recall:.3f} P={precision:.3f}".format(
+        "ALL  SUB : labelled={labelled} predicted={predicted} correct={correct} R={recall:.3f} P={precision:.3f}".format(
             **sub_m
         )
+    )
+    ph, ps = primary_score["high"], primary_score["sub"]
+    print(
+        f"PRIMARY n={primary_score['n']} HIGH R={ph['recall']:.3f} P={ph['precision']:.3f} "
+        f"SUB R={ps['recall']:.3f} P={ps['precision']:.3f}"
+    )
+    wh, ws = weak_score["high"], weak_score["sub"]
+    print(
+        f"WEAK    n={weak_score['n']} HIGH R={wh['recall']:.3f} P={wh['precision']:.3f} "
+        f"SUB R={ws['recall']:.3f} P={ws['precision']:.3f}"
     )
     print("-- by tool --")
     for tool, s in out["by_tool"].items():
         print(
             f"  {tool}: n={s['n']} det={s['detected']} "
             f"high R={s['high']['recall']:.3f} P={s['high']['precision']:.3f} "
-            f"sub R={s['sub']['recall']:.3f} P={s['sub']['precision']:.3f}"
+            f"sub R={s['sub']['recall']:.3f} P={s['sub']['precision']:.3f} "
+            f"| primary n={s['primary']['n']} "
+            f"R={s['primary']['high']['recall']:.3f} P={s['primary']['high']['precision']:.3f}"
         )
     print("-- high misses --", out["high_miss_top"][:8])
     print("-- high extras --", out["high_extra_top"][:8])

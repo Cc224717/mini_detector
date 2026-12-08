@@ -204,7 +204,7 @@ fn version(case: &Case) -> Vec<Finding> {
     }
 
     // Old bindgen/clang choking on constexpr / C++14 features → Version.
-    if Regex::new(r"(?i)unknown type name 'constexpr'|Unable to generate bindings")
+    if Regex::new(r"(?i)unknown type name 'constexpr'")
         .unwrap()
         .is_match(&err)
     {
@@ -212,11 +212,35 @@ fn version(case: &Case) -> Vec<Finding> {
             "cpi",
             "cpi.version",
             "high",
-            "Old toolchain/bindgen failed on constexpr / binding generation",
+            "Old toolchain/bindgen failed on constexpr",
             truncate(
-                first_matching_line(&err, |ln| {
-                    ln.contains("constexpr") || ln.contains("Unable to generate")
-                }),
+                first_matching_line(&err, |ln| ln.contains("constexpr")),
+                240,
+            ),
+            "CPI",
+            "Version Compatibility Issue",
+        ));
+        return out;
+    }
+
+    // Bare "Unable to generate bindings" is often a panic/.expect wrapper, not Version.
+    // Require an explicit toolchain/version cue before mapping to CPI.
+    let unable = Regex::new(r"(?i)Unable to generate bindings")
+        .unwrap()
+        .is_match(&err);
+    let version_cue = Regex::new(
+        r"(?i)(--rust-target\b|libclang|clang version|llvm\s*\d|rustc version|requires rustc|older than|newer than|unsupported rust|constexpr)",
+    )
+    .unwrap()
+    .is_match(&format!("{err}\n{script}"));
+    if unable && version_cue {
+        out.push(Finding::with_sub(
+            "cpi",
+            "cpi.version",
+            "high",
+            "Unable to generate bindings with explicit version/toolchain cue",
+            truncate(
+                first_matching_line(&err, |ln| ln.contains("Unable to generate")),
                 240,
             ),
             "CPI",
