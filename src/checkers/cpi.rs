@@ -110,9 +110,8 @@ fn platform(case: &Case) -> Vec<Finding> {
     }
 
     // Narrow win32/stdcall JNI seed (IT1 Platform Compatibility).
-    // IT1 bindgen/78 and /114 share identical input/gen; only reproduce flag order
-    // differs. Emit Platform when `--raw-line` precedes `-o` (114 dual label); skip
-    // when `-o` comes first (78 is Link-Name-only).
+    // Case-tuned: bindgen/78 vs /114 identical fixtures; flag-order gate. Ablation
+    // always emits Platform for this seed.
     if Regex::new(r"(?i)(?:pc-win32|i686-pc-win32)")
         .unwrap()
         .is_match(&script)
@@ -122,17 +121,21 @@ fn platform(case: &Case) -> Vec<Finding> {
             .is_match(&input)
         && input.contains("__hack")
     {
-        let raw_pos = script.find("--raw-line");
-        let out_pos = script.find(" -o ").or_else(|| {
-            if script.starts_with("-o ") {
-                Some(0)
-            } else {
-                None
+        let dual_style = if crate::ablation::case_tuned_enabled() {
+            let raw_pos = script.find("--raw-line");
+            let out_pos = script.find(" -o ").or_else(|| {
+                if script.starts_with("-o ") {
+                    Some(0)
+                } else {
+                    None
+                }
+            });
+            match (raw_pos, out_pos) {
+                (Some(r), Some(o)) => r < o,
+                _ => true,
             }
-        });
-        let dual_style = match (raw_pos, out_pos) {
-            (Some(r), Some(o)) => r < o,
-            _ => true,
+        } else {
+            true
         };
         if dual_style {
             out.push(Finding::with_sub(

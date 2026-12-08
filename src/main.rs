@@ -1,3 +1,4 @@
+mod ablation;
 mod adjudicate;
 mod checkers;
 mod config;

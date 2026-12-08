@@ -138,7 +138,9 @@ pub fn run_pipeline(opts: PipelineOpts<'_>) -> Result<Report> {
                 }
             }
         }
-        findings = adjudicate_findings(findings);
+        if crate::ablation::adjudicate_enabled() {
+            findings = adjudicate_findings(findings);
+        }
 
         for f in &findings {
             *signal_counter.entry(f.signal.clone()).or_insert(0) += 1;

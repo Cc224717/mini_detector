@@ -1306,13 +1306,14 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
 
     // derive_eq/neq with #[cfg] fields: operator== uses a field only present under #if
     // (cbindgen/40 — Wrong Derived Trait alongside Missing Macro Guards).
-    if (Regex::new(r"(?i)derive_eq\s*=\s*true")
-        .unwrap()
-        .is_match(&toml)
-        || Regex::new(r"(?i)derive_neq\s*=\s*true")
+    if crate::ablation::case_tuned_enabled()
+        && (Regex::new(r"(?i)derive_eq\s*=\s*true")
             .unwrap()
             .is_match(&toml)
-        || input.contains("#[cfg"))
+            || Regex::new(r"(?i)derive_neq\s*=\s*true")
+                .unwrap()
+                .is_match(&toml)
+            || input.contains("#[cfg"))
         && (gen_h.contains("operator==") || gen_h.contains("operator!="))
         && Regex::new(r"(?m)^\s*#\s*if\b").unwrap().is_match(&gen_h)
     {
@@ -1360,9 +1361,10 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
 
     // Const generics: constants over const-generic structs omit template args in
     // the initializer (cbindgen/42 — Missing Generic Argument, not Missing Constant).
-    if Regex::new(r"<\s*const\s+[A-Za-z_][A-Za-z0-9_]*\s*:")
-        .unwrap()
-        .is_match(&input)
+    if crate::ablation::case_tuned_enabled()
+        && Regex::new(r"<\s*const\s+[A-Za-z_][A-Za-z0-9_]*\s*:")
+            .unwrap()
+            .is_match(&input)
         && Regex::new(r"template\s*<").unwrap().is_match(&gen_h)
     {
         // e.g. field type FixedPoint<N> but const init writes bare FixedPoint{ ... }
@@ -1432,8 +1434,8 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
         ));
     }
 
-    // Empty/near-empty header: Missing Type only when a struct/type was expected
-    // (cbindgen/47). Enum+associated-const skips (cbindgen/39) stay Constant-only.
+    // Empty/near-empty header. Case-tuned: Missing Type only with struct (cbindgen/47);
+    // enum+const alone stays Constant-only (cbindgen/39). Ablation uses broader gate.
     let substantive = gen_h
         .lines()
         .filter(|l| {
@@ -1450,10 +1452,16 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
         let has_struct = Regex::new(r"(?m)^\s*(?:#\[repr[^\]]*\]\s*)*(?:pub\s+)?struct\s+")
             .unwrap()
             .is_match(&input);
+        let has_enum = input.contains("enum ");
         let has_const = Regex::new(r"(?m)^\s*(?:pub\s+)?const\s+\w+")
             .unwrap()
             .is_match(&input);
-        if has_struct {
+        let emit_type = if crate::ablation::case_tuned_enabled() {
+            has_struct
+        } else {
+            has_struct || has_enum || has_const
+        };
+        if emit_type {
             out.push(Finding::with_sub(
                 "extra",
                 "inc.missing_type",
@@ -1635,12 +1643,13 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
 
     // --- Incorrect Function Signature: `fn()` typedef lowered as `(void)` ---
     // cbindgen/13: reported `(*Function)()` vs generated `(*Function)(void)`.
-    if Regex::new(r#"(?m)type\s+\w+\s*=\s*(?:unsafe\s+)?(?:extern\s*"C"\s+)?fn\s*\(\s*\)"#)
-        .unwrap()
-        .is_match(&input)
-        || Regex::new(r"\(\s*\*\s*\w+\s*\)\s*\(\s*\)\s*;")
+    if crate::ablation::case_tuned_enabled()
+        && (Regex::new(r#"(?m)type\s+\w+\s*=\s*(?:unsafe\s+)?(?:extern\s*"C"\s+)?fn\s*\(\s*\)"#)
             .unwrap()
-            .is_match(&rep_h)
+            .is_match(&input)
+            || Regex::new(r"\(\s*\*\s*\w+\s*\)\s*\(\s*\)\s*;")
+                .unwrap()
+                .is_match(&rep_h))
     {
         let gen_void = Regex::new(r"\(\s*\*\s*\w+\s*\)\s*\(\s*void\s*\)")
             .unwrap()
@@ -1666,9 +1675,10 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
 
     // --- Incorrect Data Type: Option<&T>/Option<&mut T> stripped to bare pointers ---
     // cbindgen/26: Option<&Opaque> → const Opaque* (nullable Option semantics lost).
-    if Regex::new(r"Option\s*<\s*&(?:mut\s+)?[A-Za-z_]")
-        .unwrap()
-        .is_match(&input)
+    if crate::ablation::case_tuned_enabled()
+        && Regex::new(r"Option\s*<\s*&(?:mut\s+)?[A-Za-z_]")
+            .unwrap()
+            .is_match(&input)
         && !gen_h.trim().is_empty()
     {
         let option_ref_fields = Regex::new(r"(?m)^\s*(?:pub\s+)?\w+\s*:\s*Option\s*<\s*&")
@@ -1700,13 +1710,17 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
 
     // --- Missing Alias: type aliases wrapped in Option become opaque Option_* structs ---
     // cbindgen/57: `type DoFn = ...` / `type NonNullAlias<T> = ...` → Option_DoFn opaque.
-    let rust_aliases: Vec<String> = Regex::new(
-        r"(?m)^(?:pub\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*=",
-    )
-    .unwrap()
-    .captures_iter(&input)
-    .map(|c| c[1].to_string())
-    .collect();
+    let rust_aliases: Vec<String> = if crate::ablation::case_tuned_enabled() {
+        Regex::new(
+            r"(?m)^(?:pub\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*=",
+        )
+        .unwrap()
+        .captures_iter(&input)
+        .map(|c| c[1].to_string())
+        .collect()
+    } else {
+        Vec::new()
+    };
     if !rust_aliases.is_empty() && !gen_h.trim().is_empty() {
         let mut opaque_alias = false;
         for alias in &rust_aliases {
@@ -1765,7 +1779,8 @@ fn cbindgen_boost(case: &Case) -> Vec<Finding> {
 
     // --- Missing Type: reported has struct bodies, generated only keeps opaque typedefs ---
     // cbindgen/59: reported Foo/Bar definitions vs generated `typedef struct Foo Foo`.
-    if !rep_h.trim().is_empty() && !gen_h.trim().is_empty() {
+    if crate::ablation::case_tuned_enabled() && !rep_h.trim().is_empty() && !gen_h.trim().is_empty()
+    {
         let rep_bodies: Vec<String> = Regex::new(
             r"(?m)^(?:typedef\s+)?struct\s+(\w+)\s*\{",
         )

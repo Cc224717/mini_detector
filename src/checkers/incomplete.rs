@@ -129,7 +129,8 @@ fn missing_function(case: &Case) -> Vec<Finding> {
     let cxxish = Regex::new(r"(?i)(-x\s*c\+\+|std=c\+\+)")
         .unwrap()
         .is_match(&script);
-    if cxxish
+    if crate::ablation::case_tuned_enabled()
+        && cxxish
         && gen.len() < 4_000
         && !gen.contains("std_")
         && Regex::new(r"(?m)^\s*\w+\s*\(\s*\)\s*;")

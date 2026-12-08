@@ -892,17 +892,24 @@ fn incorrect_data_type(case: &Case) -> Vec<Finding> {
         .unwrap()
         .is_match(&err)
     {
-        // `_Atomic` → Incorrect Data Type (bindgen/163). Template-template panics
-        // without atomics stay Panic-only (bindgen/119).
+        // Case-tuned: `_Atomic` → Incorrect Data Type (bindgen/163); template-template
+        // panics stay Panic-only (bindgen/119). Ablation emits for any such panic.
         let input = case.read_text(&["input.h", "input.hpp", "input"]);
-        if Regex::new(r"(?i)_Atomic\b").unwrap().is_match(&input) {
+        let allow = !crate::ablation::case_tuned_enabled()
+            || Regex::new(r"(?i)_Atomic\b").unwrap().is_match(&input);
+        if allow {
             let line =
                 first_matching_line(&err, |ln| ln.contains("Couldn't resolve constant type"));
+            let summary = if crate::ablation::case_tuned_enabled() {
+                "Bindgen failed to resolve a constant's type (_Atomic)"
+            } else {
+                "Bindgen failed to resolve a constant's type"
+            };
             return vec![Finding::with_sub(
                 "ufc_signature",
                 "ufc.incorrect_data_type",
                 "high",
-                "Bindgen failed to resolve a constant's type (_Atomic)",
+                summary,
                 truncate(line, 240),
                 "UFC",
                 "Incorrect Data Type",

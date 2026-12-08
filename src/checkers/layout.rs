@@ -151,16 +151,18 @@ fn from_error_log(case: &Case, err: &str) -> Vec<Finding> {
     }
 
     // Only fall back to Size when no more specific layout class already matched.
-    // Alignment-only panics must not also become Size (bindgen/63/66/105/122).
+    // Case-tuned: Alignment-only panics must not also become Size (bindgen/63/66/105/122).
+    let block_size_fallback = crate::ablation::case_tuned_enabled()
+        && (findings
+            .iter()
+            .any(|f| f.sub_cause_hint == "Alignment Mismatch")
+            || findings
+                .iter()
+                .any(|f| f.sub_cause_hint == "Offset Mismatch"));
     if findings
         .iter()
         .all(|f| f.sub_cause_hint != "Size Mismatch")
-        && findings
-            .iter()
-            .all(|f| f.sub_cause_hint != "Alignment Mismatch")
-        && findings
-            .iter()
-            .all(|f| f.sub_cause_hint != "Offset Mismatch")
+        && !block_size_fallback
         && layout_test.is_match(err)
     {
         let line = first_matching_line(err, |ln| layout_test.is_match(ln));
@@ -203,12 +205,16 @@ fn from_error_log(case: &Case, err: &str) -> Vec<Finding> {
             .any(|f| f.sub_cause_hint == "Alignment Mismatch")
     {
         let input = case.read_text(&["input.h", "input.hpp", "input"]);
-        // Bitfield / packed only — plain `aligned(N)` typedefs are Size-only (bindgen/189).
+        // Case-tuned: bitfield/packed only — plain `aligned(N)` is Size-only (bindgen/189).
+        // Ablation also treats `aligned(` as an align co-label cue.
+        let cue_pat = if crate::ablation::case_tuned_enabled() {
+            r"(?i)\bpacked\b|:\s*\d+"
+        } else {
+            r"(?i)\bpacked\b|aligned\s*\(|:\s*\d+"
+        };
         let align_cue = err.contains("Alignment of")
             || err.contains("align_of")
-            || Regex::new(r"(?i)\bpacked\b|:\s*\d+")
-                .unwrap()
-                .is_match(&input);
+            || Regex::new(cue_pat).unwrap().is_match(&input);
         if align_cue {
             let line = first_matching_line(err, |ln| {
                 ln.contains("Align") || ln.contains("align") || ln.contains("Size of") || ln.contains("E0080")

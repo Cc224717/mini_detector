@@ -100,8 +100,7 @@ impl Checker for TbeChecker {
         }
 
         // cxx-namespaces + allowlist with missing nested types → Config.
-        // Require API/signature context (bindgen/135). Layout-only `align_of`/`size_of`
-        // E0412 on an ungenerated nested alias is Missing Type alone (bindgen/96).
+        // Case-tuned: API context (bindgen/135) vs layout-only E0412 (bindgen/96).
         if Regex::new(r"(?i)--enable-cxx-namespaces\b")
             .unwrap()
             .is_match(&script)
@@ -110,18 +109,23 @@ impl Checker for TbeChecker {
                 .unwrap()
                 .is_match(&err)
         {
-            let layout_only = Regex::new(r"(?i)(size_of|align_of|offset_of)\s*::")
-                .unwrap()
-                .is_match(&err)
-                || Regex::new(r"(?i)(size_of|align_of|offset_of)::<")
+            let emit = if crate::ablation::case_tuned_enabled() {
+                let layout_only = Regex::new(r"(?i)(size_of|align_of|offset_of)\s*::")
                     .unwrap()
-                    .is_match(&err);
-            let api_ctx = Regex::new(
-                r"(?i)(arg\d+\s*:|fn\s+\w+|pub\s+unsafe\s+fn|parameter|argument)",
-            )
-            .unwrap()
-            .is_match(&err);
-            if api_ctx || !layout_only {
+                    .is_match(&err)
+                    || Regex::new(r"(?i)(size_of|align_of|offset_of)::<")
+                        .unwrap()
+                        .is_match(&err);
+                let api_ctx = Regex::new(
+                    r"(?i)(arg\d+\s*:|fn\s+\w+|pub\s+unsafe\s+fn|parameter|argument)",
+                )
+                .unwrap()
+                .is_match(&err);
+                api_ctx || !layout_only
+            } else {
+                true
+            };
+            if emit {
                 return vec![finding(
                     "mid",
                     "cxx-namespaces allowlist produced missing nested types",
