@@ -252,7 +252,12 @@ fn infinite_or_slow(case: &Case) -> Vec<Finding> {
     let gen = case.read_generated_rs();
     let script = case.read_text(&["reproduce.sh"]);
 
-    let slow = Regex::new(r"(?i)(timeout|timed out|took too long|killed|hang|too slow)").unwrap();
+    // Use word boundaries for hang/killed so issue prose like "changed"/"changes"
+    // does not false-trigger Slow Execution (ext67 hang-in-change bug).
+    let slow = Regex::new(
+        r"(?i)(timeout|timed out|took too long|\bkilled\b|\bhangs?\b|\bhanging\b|too slow)",
+    )
+    .unwrap();
     if slow.is_match(&err) {
         let line = first_matching_line(&err, |ln| slow.is_match(ln));
         return vec![Finding::with_sub(
